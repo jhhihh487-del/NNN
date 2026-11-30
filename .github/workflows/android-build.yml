@@ -1,0 +1,131 @@
+
+name: Kayan Keyboard VIP - Android CI
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  pull_request:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: Build Kayan Keyboard VIP APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+
+      - name: Locate Android project
+        id: project
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          PROJECT_DIR=""
+
+          for candidate in "." "KayanKeyboard"; do
+            if [[ ( -f "$candidate/settings.gradle.kts" || -f "$candidate/settings.gradle" ) && ( -f "$candidate/app/build.gradle.kts" || -f "$candidate/app/build.gradle" ) ]]; then
+              PROJECT_DIR="$candidate"
+              break
+            fi
+          done
+
+          if [[ -z "$PROJECT_DIR" ]]; then
+            echo "::error::Android project not found"
+            find . -maxdepth 5 -name settings.gradle -o -name settings.gradle.kts
+            exit 1
+          fi
+
+          echo "dir=$PROJECT_DIR" >> "$GITHUB_OUTPUT"
+          echo "Project: $PROJECT_DIR"
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --licenses || true
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+      - name: Verify Java and Kotlin configuration
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.project.outputs.dir }}"
+
+          java -version
+          gradle --version
+
+          if [[ -f "$PROJECT_DIR/app/build.gradle.kts" ]]; then
+            grep -nE 'VERSION_17|jvmTarget|jvmToolchain' \
+              "$PROJECT_DIR/app/build.gradle.kts" || true
+          fi
+
+      - name: Build Debug APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.project.outputs.dir }}"
+
+          cd "$PROJECT_DIR"
+
+          gradle --no-daemon --stacktrace \
+            clean \
+            :app:assembleDebug
+
+      - name: Verify APK
+        shell: bash
+        run: |
+          set -euo pipefail
+          PROJECT_DIR="${{ steps.project.outputs.dir }}"
+
+          APK="$PROJECT_DIR/app/build/outputs/apk/debug/app-debug.apk"
+
+          if [[ ! -f "$APK" ]]; then
+            echo "::error::APK file was not generated"
+            find "$PROJECT_DIR" -path "*/build/outputs/apk/*" -type f
+            exit 1
+          fi
+
+          ls -lh "$APK"
+          echo "APK successfully generated"
+
+      - name: Upload Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: KayanKeyboard-VIP-Debug-APK
+          path: ${{ steps.project.outputs.dir }}/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14
